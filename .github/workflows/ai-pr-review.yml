@@ -1,0 +1,56 @@
+name: AI PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ai-pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    name: Automated AI PR Review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check fork PR and LLM_API_KEY availability
+        id: preflight
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ "$IS_FORK" = "true" ] || [ -z "$LLM_API_KEY" ]; then
+            echo "::warning::Skipping AI PR review: LLM_API_KEY is unavailable (fork PR or unconfigured secret)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.preflight.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        if: steps.preflight.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install runtime dependencies
+        if: steps.preflight.outputs.skip != 'true'
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Run AI PR Reviewer
+        if: steps.preflight.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-2.5-flash' }}
+        run: python -m src.main --repo "${{ github.repository }}" --pr "${{ github.event.pull_request.number }}"
